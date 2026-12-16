@@ -1,0 +1,943 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DisP2P - WebRTC 실시간 P2P 채팅</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- PeerJS (WebRTC P2P 라이브러리) -->
+  <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+  <!-- Font Awesome 아이콘 -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+  <!-- Google Fonts: Inter & Noto Sans KR -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet" />
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'Noto Sans KR', 'sans-serif'],
+          },
+          colors: {
+            discord: {
+              darkest: '#1e1f22',   // 가장 어두운 사이드바 (서버 목록)
+              darker: '#2b2d31',    // 채널 목록 및 유저 패널
+              dark: '#313338',      // 메인 채팅 영역 배경
+              hover: '#35373c',     // 호버 효과
+              active: '#404249',    // 선택된 채널/항목
+              input: '#383a40',     // 채팅 입력창
+              blurple: '#5865f2',   // 디스코드 메인 포인트 컬러
+              blurpleHover: '#4752c4',
+              green: '#23a55a',     // 온라인 / 연결됨
+              yellow: '#f0b232',    // 대기중
+              red: '#f23f43',       // 오프라인 / 오류
+              text: '#dbdee1',      // 기본 밝은 텍스트
+              muted: '#949ba4',     // 보조 회색 텍스트
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    /* 커스텀 스크롤바 (디스코드 스타일) */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #2b2d31;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #1a1b1e;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #111214;
+    }
+    /* 메시지 등장 애니메이션 */
+    @keyframes fadeInSlide {
+      from {
+        opacity: 0;
+        transform: translateY(6px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+    .msg-animate {
+      animation: fadeInSlide 0.18s ease-out forwards;
+    }
+  </style>
+</head>
+<body class="bg-discord-dark text-discord-text font-sans antialiased h-screen overflow-hidden select-none">
+
+  <!-- 알림 토스트 컨테이너 (alert 대신 사용) -->
+  <div id="toast-container" class="fixed top-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- 메인 앱 레이아웃 -->
+  <div class="flex h-full w-full relative">
+
+    <!-- 1. 좌측 끝 서버 아이콘 바 (데스크톱 및 모바일 드로어 내부) -->
+    <nav id="server-bar" class="hidden md:flex flex-col items-center w-[72px] bg-discord-darkest py-3 gap-2 shrink-0 z-30">
+      <!-- 홈 / 다이렉트 P2P 아이콘 -->
+      <div class="relative group flex items-center justify-center w-full">
+        <div class="absolute left-0 w-1 h-10 bg-white rounded-r-full transition-all"></div>
+        <button onclick="switchChannel('general')" class="w-12 h-12 rounded-2xl bg-discord-blurple text-white flex items-center justify-center shadow-md transition-all duration-200 hover:rounded-xl" title="P2P 다이렉트 허브">
+          <i class="fa-brands fa-discord text-2xl"></i>
+        </button>
+      </div>
+
+      <div class="w-8 h-[2px] bg-discord-darker rounded-full my-1"></div>
+
+      <!-- 연결된 피어 빠른 아바타 목록 -->
+      <div id="quick-peer-avatars" class="flex flex-col gap-2 items-center w-full overflow-y-auto px-2">
+        <!-- JS로 동적 생성됨 -->
+      </div>
+
+      <!-- 새 연결 추가 버튼 -->
+      <button onclick="focusConnectInput()" class="w-12 h-12 rounded-full bg-discord-dark hover:bg-discord-green text-discord-green hover:text-white flex items-center justify-center transition-all duration-200 hover:rounded-2xl mt-1" title="상대방 ID로 연결하기">
+        <i class="fa-solid fa-plus text-lg"></i>
+      </button>
+    </nav>
+
+    <!-- 모바일 사이드바 오버레이 배경 -->
+    <div id="mobile-backdrop" onclick="toggleMobileSidebar()" class="fixed inset-0 bg-black/60 z-20 hidden md:hidden backdrop-blur-xs"></div>
+
+    <!-- 2. 채널 & P2P 연결 패널 -->
+    <aside id="sidebar-panel" class="fixed md:static inset-y-0 left-0 w-72 bg-discord-darker flex flex-col z-30 transform -translate-x-full md:translate-x-0 transition-transform duration-200 ease-in-out shrink-0 shadow-xl md:shadow-none">
+      
+      <!-- 서버 헤더 -->
+      <header class="h-12 px-4 flex items-center justify-between border-b border-discord-darkest/80 shadow-xs shrink-0">
+        <div class="flex items-center gap-2 font-bold text-white tracking-tight truncate">
+          <span class="w-2.5 h-2.5 rounded-full bg-discord-blurple inline-block"></span>
+          <span>P2P 다이렉트 서버</span>
+        </div>
+        <button onclick="toggleMobileSidebar()" class="md:hidden text-discord-muted hover:text-white p-1">
+          <i class="fa-solid fa-xmark text-lg"></i>
+        </button>
+      </header>
+
+      <!-- P2P 연결 관리 카드 (내 ID & 상대방 ID 연결) -->
+      <div class="p-3 border-b border-discord-darkest/80 bg-discord-darkest/30 space-y-3 shrink-0">
+        <!-- 내 연결 ID 영역 -->
+        <div>
+          <div class="flex items-center justify-between text-xs font-semibold text-discord-muted uppercase mb-1">
+            <span>내 고유 연결 ID</span>
+            <span id="peer-init-badge" class="text-[11px] text-discord-yellow flex items-center gap-1">
+              <i class="fa-solid fa-circle-notch fa-spin"></i> 발급 중...
+            </span>
+          </div>
+          <div class="flex items-center gap-1.5 bg-discord-darkest p-1.5 rounded-lg border border-white/5">
+            <input id="my-peer-id" type="text" readonly value="연결 ID 생성 중..." class="bg-transparent text-xs font-mono text-white w-full focus:outline-none select-all px-1" />
+            <button onclick="copyMyId()" class="bg-discord-blurple hover:bg-discord-blurpleHover text-white text-xs font-medium px-2.5 py-1.5 rounded-md transition flex items-center gap-1 shrink-0 active:scale-95" title="내 ID 복사">
+              <i class="fa-regular fa-copy"></i>
+              <span>복사</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 상대방 ID 입력 및 연결 영역 -->
+        <div>
+          <label for="remote-peer-id" class="block text-xs font-semibold text-discord-muted uppercase mb-1">
+            상대방 ID 연결 (1:1 / 그룹)
+          </label>
+          <div class="flex gap-1.5">
+            <input id="remote-peer-id" type="text" placeholder="상대방 ID 붙여넣기..." class="bg-discord-darkest text-xs text-white placeholder-discord-muted rounded-lg px-2.5 py-2 w-full border border-white/5 focus:outline-none focus:border-discord-blurple transition" />
+            <button id="connect-btn" onclick="connectToPeer()" class="bg-discord-green hover:bg-emerald-600 text-white text-xs font-semibold px-3 py-2 rounded-lg transition shrink-0 active:scale-95 flex items-center gap-1">
+              <i class="fa-solid fa-link"></i>
+              <span>연결</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 채널 목록 & 연결된 피어 목록 -->
+      <div class="flex-1 overflow-y-auto px-2 py-3 space-y-4">
+        
+        <!-- 텍스트 채널 섹션 -->
+        <div>
+          <div class="px-2 mb-1 flex items-center justify-between text-xs font-semibold text-discord-muted uppercase tracking-wider">
+            <span><i class="fa-solid fa-chevron-down text-[10px] mr-1"></i> 텍스트 채널</span>
+          </div>
+          <ul class="space-y-0.5" id="channel-list">
+            <li>
+              <button onclick="switchChannel('general')" data-channel="general" class="channel-btn w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-discord-active text-white font-medium text-sm transition">
+                <i class="fa-solid fa-hashtag text-discord-muted"></i>
+                <span class="truncate">일반-전체채팅</span>
+              </button>
+            </li>
+            <li>
+              <button onclick="switchChannel('random')" data-channel="random" class="channel-btn w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-discord-muted hover:bg-discord-hover hover:text-discord-text font-medium text-sm transition">
+                <i class="fa-solid fa-hashtag text-discord-muted"></i>
+                <span class="truncate">자유-잡담방</span>
+              </button>
+            </li>
+            <li>
+              <button onclick="switchChannel('share')" data-channel="share" class="channel-btn w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-discord-muted hover:bg-discord-hover hover:text-discord-text font-medium text-sm transition">
+                <i class="fa-solid fa-hashtag text-discord-muted"></i>
+                <span class="truncate">링크-정보공유</span>
+              </button>
+            </li>
+          </ul>
+        </div>
+
+        <!-- 현재 연결된 피어(참여자) 목록 -->
+        <div>
+          <div class="px-2 mb-1.5 flex items-center justify-between text-xs font-semibold text-discord-muted uppercase tracking-wider">
+            <span>연결된 상대방 — <span id="connected-count">0</span>명</span>
+          </div>
+          <ul id="connected-peers-list" class="space-y-1">
+            <li id="empty-peers-placeholder" class="px-2.5 py-3 text-xs text-discord-muted bg-discord-darkest/40 rounded-lg text-center leading-relaxed">
+              아직 연결된 상대방이 없습니다.<br/>위 입력창에 상대방의 ID를 입력해 연결하세요!
+            </li>
+          </ul>
+        </div>
+
+      </div>
+
+      <!-- 하단 내 프로필 바 -->
+      <div class="h-[54px] bg-discord-darkest/90 px-2.5 flex items-center justify-between shrink-0">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <!-- 내 아바타 -->
+          <div class="relative shrink-0">
+            <div id="my-avatar" class="w-8 h-8 rounded-full bg-discord-blurple flex items-center justify-center text-white font-bold text-sm shadow-xs">
+              나
+            </div>
+            <span id="my-status-dot" class="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-discord-yellow border-2 border-discord-darkest" title="시그널링 서버 연결 대기 중"></span>
+          </div>
+          <!-- 내 닉네임 (클릭하여 변경 가능) -->
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-1">
+              <input id="my-nickname" type="text" value="익명유저" maxlength="16" onchange="updateNickname()" class="bg-transparent text-sm font-semibold text-white w-full focus:outline-none focus:bg-discord-input rounded px-1 -ml-1 truncate" title="클릭하여 닉네임 변경" />
+            </div>
+            <p id="my-status-text" class="text-[11px] text-discord-muted truncate">P2P 초기화 중...</p>
+          </div>
+        </div>
+
+        <!-- 닉네임 수정 아이콘 힌트 -->
+        <button onclick="document.getElementById('my-nickname').focus()" class="text-discord-muted hover:text-white p-2 rounded-md hover:bg-discord-hover transition" title="닉네임 변경">
+          <i class="fa-solid fa-pen-to-square text-sm"></i>
+        </button>
+      </div>
+    </aside>
+
+    <!-- 3. 메인 채팅 영역 -->
+    <main class="flex-1 flex flex-col bg-discord-dark min-w-0 h-full">
+      
+      <!-- 상단 채널 헤더 -->
+      <header class="h-12 px-4 flex items-center justify-between border-b border-discord-darkest/80 shadow-xs shrink-0">
+        <div class="flex items-center gap-3 min-w-0">
+          <!-- 모바일 메뉴 열기 버튼 -->
+          <button onclick="toggleMobileSidebar()" class="md:hidden text-discord-muted hover:text-white p-1.5 rounded-md hover:bg-discord-hover">
+            <i class="fa-solid fa-bars text-lg"></i>
+          </button>
+          <div class="flex items-center gap-2 min-w-0">
+            <i class="fa-solid fa-hashtag text-discord-muted text-lg"></i>
+            <h1 id="current-channel-title" class="font-bold text-white text-base truncate">일반-전체채팅</h1>
+          </div>
+          <span class="hidden sm:inline-block h-4 w-[1px] bg-white/10 mx-1"></span>
+          <p id="current-channel-desc" class="hidden sm:block text-xs text-discord-muted truncate">
+            WebRTC로 연결된 모든 피어와 실시간으로 대화합니다.
+          </p>
+        </div>
+
+        <!-- 우측 상태 뱃지 & 대화 지우기 -->
+        <div class="flex items-center gap-2 shrink-0">
+          <div id="connection-status-pill" class="flex items-center gap-1.5 bg-discord-darker px-2.5 py-1 rounded-full text-xs font-medium border border-white/5">
+            <span id="header-status-dot" class="w-2 h-2 rounded-full bg-discord-yellow"></span>
+            <span id="header-status-text" class="text-discord-muted">대기 중</span>
+          </div>
+          <button onclick="clearCurrentChat()" class="text-discord-muted hover:text-discord-red p-2 rounded-md hover:bg-discord-hover transition" title="현재 채널 대화 내역 비우기">
+            <i class="fa-solid fa-trash-can text-sm"></i>
+          </button>
+        </div>
+      </header>
+
+      <!-- 메시지 스크롤 영역 -->
+      <div id="chat-messages" class="flex-1 overflow-y-auto px-4 py-4 space-y-4 select-text">
+        <!-- 채널 환영 배너 -->
+        <div id="channel-welcome" class="pb-4 border-b border-white/5">
+          <div class="w-14 h-14 rounded-full bg-discord-active flex items-center justify-center text-white text-2xl mb-3">
+            <i class="fa-solid fa-hashtag"></i>
+          </div>
+          <h2 class="text-2xl font-bold text-white mb-1">#<span id="welcome-channel-name">일반-전체채팅</span> 채널에 오신 것을 환영합니다!</h2>
+          <p class="text-sm text-discord-muted leading-relaxed">
+            이 채팅방은 중앙 서버에 메시지를 저장하지 않는 <strong class="text-discord-text">100% 실시간 P2P(WebRTC)</strong> 공간입니다.<br/>
+            좌측 사이드바에서 <span class="text-discord-blurple font-medium">내 고유 연결 ID</span>를 복사해 친구에게 공유하거나, 친구의 ID를 입력해 연결해보세요.
+          </p>
+        </div>
+
+        <!-- 메시지 목록 컨테이너 -->
+        <div id="message-list" class="space-y-3"></div>
+      </div>
+
+      <!-- 하단 메시지 입력 폼 -->
+      <div class="px-4 pb-5 pt-1 shrink-0">
+        <form id="chat-form" onsubmit="sendMessage(event)" class="bg-discord-input rounded-xl flex items-center px-3 py-1.5 shadow-xs border border-white/5 focus-within:border-discord-blurple/60 transition">
+          <button type="button" onclick="insertQuickEmoji()" class="text-discord-muted hover:text-discord-yellow p-2 rounded-lg transition" title="빠른 이모지 추가">
+            <i class="fa-solid fa-face-smile text-lg"></i>
+          </button>
+          <input id="message-input" type="text" autocomplete="off" placeholder="#일반-전체채팅에 메시지 보내기 (Enter로 전송)" class="bg-transparent text-sm text-white placeholder-discord-muted flex-1 px-2 py-2 focus:outline-none" />
+          <button type="submit" id="send-btn" class="bg-discord-blurple hover:bg-discord-blurpleHover text-white px-3.5 py-1.5 rounded-lg text-sm font-medium transition flex items-center gap-1.5 active:scale-95">
+            <span>전송</span>
+            <i class="fa-solid fa-paper-plane text-xs"></i>
+          </button>
+        </form>
+      </div>
+
+    </main>
+  </div>
+
+  <script>
+    /**
+     * DisP2P - WebRTC(PeerJS) 기반 서버리스 P2P 채팅 애플리케이션
+     */
+
+    // ==========================================
+    // 1. 전역 상태 관리
+    // ==========================================
+    let peer = null;                    // 내 PeerJS 인스턴스
+    let myPeerId = '';                  // 발급된 내 고유 ID
+    let myNickname = '익명유저';        // 내 닉네임
+    let myAvatarColor = '#5865f2';      // 내 아바타 색상
+    let currentChannel = 'general';     // 현재 선택된 채널
+
+    // 연결된 상대방 목록: Map<peerId, { conn, nickname, color }>
+    const connections = new Map();
+
+    // 채널별 메시지 저장소 (메모리 내 유지)
+    const channelMessages = {
+      general: [],
+      random: [],
+      share: []
+    };
+
+    const channelMeta = {
+      general: {
+        name: '일반-전체채팅',
+        desc: 'WebRTC로 연결된 모든 피어와 실시간으로 대화합니다.'
+      },
+      random: {
+        name: '자유-잡담방',
+        desc: '자유로운 주제로 가볍게 이야기를 나누는 공간입니다.'
+      },
+      share: {
+        name: '링크-정보공유',
+        desc: '유용한 링크, 코드, 아이디어를 실시간으로 공유하세요.'
+      }
+    };
+
+    const avatarPalette = [
+      '#5865f2', '#23a55a', '#f0b232', '#f23f43',
+      '#eb459e', '#00a8fc', '#9b59b6', '#e67e22'
+    ];
+
+    // ==========================================
+    // 2. 초기화 및 PeerJS 설정
+    // ==========================================
+    window.addEventListener('DOMContentLoaded', () => {
+      initUserProfile();
+      initPeer();
+    });
+
+    // 랜덤 초기 닉네임 및 아바타 색상 생성
+    function initUserProfile() {
+      const randomNum = Math.floor(1000 + Math.random() * 9000);
+      myNickname = `유저#${randomNum}`;
+      myAvatarColor = avatarPalette[Math.floor(Math.random() * avatarPalette.length)];
+
+      const nickInput = document.getElementById('my-nickname');
+      const avatarEl = document.getElementById('my-avatar');
+      nickInput.value = myNickname;
+      avatarEl.style.backgroundColor = myAvatarColor;
+      avatarEl.textContent = myNickname.charAt(0);
+    }
+
+    // PeerJS 인스턴스 생성 (무료 공용 PeerJS 시그널링 서버 사용)
+    function initPeer() {
+      try {
+        // 읽기 쉬운 짧은 커스텀 ID 생성 (예: p2p-a8f3k9)
+        const shortId = 'p2p-' + Math.random().toString(36).substring(2, 8);
+        peer = new Peer(shortId, {
+          debug: 1
+        });
+
+        // 시그널링 서버 연결 성공 및 내 ID 발급 완료
+        peer.on('open', (id) => {
+          myPeerId = id;
+          document.getElementById('my-peer-id').value = id;
+
+          const badge = document.getElementById('peer-init-badge');
+          badge.className = 'text-[11px] text-discord-green flex items-center gap-1';
+          badge.innerHTML = '<i class="fa-solid fa-circle text-[8px]"></i> 준비 완료';
+
+          document.getElementById('my-status-dot').className =
+            'absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-discord-green border-2 border-discord-darkest';
+          document.getElementById('my-status-text').textContent = '온라인 (연결 대기 중)';
+
+          updateHeaderStatus();
+          addSystemMessage('general', `내 고유 연결 ID(${id})가 발급되었습니다. 상대방에게 ID를 공유해 연결하세요!`);
+        });
+
+        // 외부에서 나에게 연결 요청이 들어왔을 때 (수신)
+        peer.on('connection', (conn) => {
+          setupConnectionHandlers(conn, false);
+        });
+
+        // PeerJS 에러 핸들링
+        peer.on('error', (err) => {
+          console.error('PeerJS Error:', err);
+          let errMsg = '연결 중 오류가 발생했습니다.';
+          if (err.type === 'peer-unavailable') {
+            errMsg = '입력한 ID의 상대방을 찾을 수 없습니다. ID를 다시 확인해주세요.';
+          } else if (err.type === 'unavailable-id') {
+            // ID 충돌 시 재시도
+            initPeer();
+            return;
+          } else if (err.type === 'network' || err.type === 'disconnected') {
+            errMsg = '네트워크 연결이 불안정합니다.';
+          }
+          showToast(errMsg, 'error');
+          addSystemMessage(currentChannel, `⚠️ ${errMsg}`);
+        });
+
+        peer.on('disconnected', () => {
+          document.getElementById('my-status-dot').className =
+            'absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-discord-yellow border-2 border-discord-darkest';
+          document.getElementById('my-status-text').textContent = '시그널링 재연결 중...';
+          peer.reconnect();
+        });
+
+      } catch (e) {
+        console.error(e);
+        showToast('WebRTC 초기화에 실패했습니다. 브라우저 지원 여부를 확인하세요.', 'error');
+      }
+    }
+
+    // ==========================================
+    // 3. P2P 연결 수립 및 데이터 송수신 처리
+    // ==========================================
+    function connectToPeer() {
+      const input = document.getElementById('remote-peer-id');
+      const targetId = input.value.trim();
+
+      if (!targetId) {
+        showToast('상대방의 연결 ID를 입력해주세요.', 'warning');
+        input.focus();
+        return;
+      }
+      if (targetId === myPeerId) {
+        showToast('자기 자신의 ID에는 연결할 수 없습니다.', 'warning');
+        return;
+      }
+      if (connections.has(targetId)) {
+        showToast('이미 연결되어 있는 상대방입니다.', 'info');
+        input.value = '';
+        return;
+      }
+
+      showToast(`'${targetId}'에 연결을 시도합니다...`, 'info');
+      const conn = peer.connect(targetId, { reliable: true });
+      setupConnectionHandlers(conn, true);
+      input.value = '';
+    }
+
+    // 연결 객체(DataConnection) 이벤트 바인딩
+    function setupConnectionHandlers(conn, isInitiator) {
+      conn.on('open', () => {
+        // 초기 피어 정보 등록
+        connections.set(conn.peer, {
+          conn: conn,
+          nickname: `상대방(${conn.peer.slice(-4)})`,
+          color: avatarPalette[connections.size % avatarPalette.length]
+        });
+
+        // 내 프로필 정보(닉네임, 색상) 전송
+        conn.send({
+          type: 'profile',
+          nickname: myNickname,
+          color: myAvatarColor
+        });
+
+        renderConnectedPeers();
+        updateHeaderStatus();
+
+        const actionText = isInitiator ? '상대방에게 연결되었습니다' : '새로운 상대방이 접속했습니다';
+        showToast(`${actionText} (${conn.peer})`, 'success');
+        addSystemMessage('general', `🟢 ${actionText}: [${conn.peer}]`);
+      });
+
+      // 데이터 수신 처리
+      conn.on('data', (data) => {
+        handleIncomingData(conn.peer, data);
+      });
+
+      // 연결 종료 처리
+      conn.on('close', () => {
+        const peerInfo = connections.get(conn.peer);
+        const name = peerInfo ? peerInfo.nickname : conn.peer;
+        connections.delete(conn.peer);
+
+        renderConnectedPeers();
+        updateHeaderStatus();
+
+        showToast(`${name}님과의 연결이 끊어졌습니다.`, 'warning');
+        addSystemMessage('general', `🔴 ${name}(${conn.peer})님과의 연결이 종료되었습니다.`);
+      });
+
+      conn.on('error', (err) => {
+        console.error('Connection Error:', err);
+        showToast(`연결 오류 (${conn.peer})`, 'error');
+      });
+    }
+
+    // 수신된 P2P 패킷 처리
+    function handleIncomingData(senderPeerId, data) {
+      if (!data || typeof data !== 'object') return;
+
+      // 1) 상대방 프로필(닉네임/색상) 업데이트
+      if (data.type === 'profile') {
+        const peerInfo = connections.get(senderPeerId);
+        if (peerInfo) {
+          const oldName = peerInfo.nickname;
+          peerInfo.nickname = data.nickname || oldName;
+          peerInfo.color = data.color || peerInfo.color;
+          renderConnectedPeers();
+        }
+        return;
+      }
+
+      // 2) 채팅 메시지 수신
+      if (data.type === 'chat') {
+        const peerInfo = connections.get(senderPeerId);
+        const senderName = data.nickname || (peerInfo ? peerInfo.nickname : senderPeerId);
+        const senderColor = data.color || (peerInfo ? peerInfo.color : '#5865f2');
+        const targetChannel = channelMessages[data.channel] ? data.channel : 'general';
+
+        const msgObj = {
+          id: data.id || Date.now() + Math.random(),
+          type: 'user',
+          isMine: false,
+          senderId: senderPeerId,
+          senderName: senderName,
+          senderColor: senderColor,
+          text: data.text,
+          timestamp: data.timestamp || formatTime(new Date())
+        };
+
+        channelMessages[targetChannel].push(msgObj);
+
+        if (currentChannel === targetChannel) {
+          appendMessageToDOM(msgObj);
+        } else {
+          // 다른 채널에 메시지가 온 경우 토스트 알림
+          showToast(`[#${channelMeta[targetChannel].name}] ${senderName}: ${data.text}`, 'info');
+        }
+      }
+    }
+
+    // 특정 피어 연결 수동 해제
+    function disconnectPeer(targetPeerId) {
+      const peerInfo = connections.get(targetPeerId);
+      if (peerInfo && peerInfo.conn) {
+        peerInfo.conn.close();
+      }
+      connections.delete(targetPeerId);
+      renderConnectedPeers();
+      updateHeaderStatus();
+      showToast('연결을 해제했습니다.', 'info');
+    }
+
+    // ==========================================
+    // 4. 메시지 전송 및 UI 렌더링
+    // ==========================================
+    function sendMessage(event) {
+      event.preventDefault();
+      const input = document.getElementById('message-input');
+      const text = input.value.trim();
+
+      if (!text) return;
+
+      const timestamp = formatTime(new Date());
+      const msgPayload = {
+        type: 'chat',
+        id: Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+        channel: currentChannel,
+        nickname: myNickname,
+        color: myAvatarColor,
+        text: text,
+        timestamp: timestamp
+      };
+
+      // 연결된 모든 피어에게 브로드캐스트 (그룹 채팅 지원)
+      let sentCount = 0;
+      connections.forEach((peerInfo) => {
+        if (peerInfo.conn && peerInfo.conn.open) {
+          peerInfo.conn.send(msgPayload);
+          sentCount++;
+        }
+      });
+
+      // 내 화면에 메시지 추가
+      const localMsg = {
+        ...msgPayload,
+        isMine: true,
+        senderId: myPeerId,
+        senderName: myNickname,
+        senderColor: myAvatarColor
+      };
+      channelMessages[currentChannel].push(localMsg);
+      appendMessageToDOM(localMsg);
+
+      // 연결된 상대가 없을 때 안내 힌트
+      if (sentCount === 0) {
+        addSystemMessage(
+          currentChannel,
+          '💡 현재 연결된 상대방이 없어 나에게만 메시지가 표시됩니다. 상단 사이드바에서 상대방 ID를 연결해보세요!'
+        );
+      }
+
+      input.value = '';
+      input.focus();
+    }
+
+    // 시스템 알림 메시지 추가
+    function addSystemMessage(channel, text) {
+      const sysMsg = {
+        id: Date.now() + Math.random(),
+        type: 'system',
+        text: text,
+        timestamp: formatTime(new Date())
+      };
+      if (!channelMessages[channel]) channel = 'general';
+      channelMessages[channel].push(sysMsg);
+
+      if (currentChannel === channel) {
+        appendMessageToDOM(sysMsg);
+      }
+    }
+
+    // 개별 메시지를 채팅창 DOM에 렌더링
+    function appendMessageToDOM(msg) {
+      const listEl = document.getElementById('message-list');
+      const wrapper = document.createElement('div');
+      wrapper.className = 'msg-animate';
+
+      if (msg.type === 'system') {
+        wrapper.innerHTML = `
+          <div class="flex items-center gap-2 py-1.5 px-3 rounded-lg bg-discord-darker/60 border border-white/5 text-xs text-discord-muted">
+            <i class="fa-solid fa-circle-info text-discord-blurple"></i>
+            <span class="flex-1">${escapeHTML(msg.text)}</span>
+            <span class="text-[10px] opacity-70 shrink-0">${msg.timestamp}</span>
+          </div>
+        `;
+      } else {
+        const initial = escapeHTML(msg.senderName.charAt(0));
+        const safeName = escapeHTML(msg.senderName);
+        const safeText = linkifyText(escapeHTML(msg.text));
+        const badgeHTML = msg.isMine
+          ? '<span class="text-[10px] bg-discord-blurple/20 text-discord-blurple px-1.5 py-0.5 rounded font-semibold">나</span>'
+          : `<span class="text-[10px] bg-white/5 text-discord-muted px-1.5 py-0.5 rounded font-mono">${escapeHTML(msg.senderId)}</span>`;
+
+        wrapper.innerHTML = `
+          <div class="flex items-start gap-3 hover:bg-discord-hover/40 -mx-2 px-2 py-1.5 rounded-lg transition group">
+            <div class="w-10 h-10 rounded-full flex items-center justify-center text-white font-bold text-base shrink-0 shadow-xs mt-0.5" style="background-color: ${msg.senderColor}">
+              ${initial}
+            </div>
+            <div class="flex-1 min-w-0">
+              <div class="flex items-baseline gap-2 flex-wrap">
+                <span class="font-semibold text-white text-sm hover:underline cursor-pointer">${safeName}</span>
+                ${badgeHTML}
+                <span class="text-[11px] text-discord-muted">${msg.timestamp}</span>
+              </div>
+              <p class="text-sm text-discord-text mt-0.5 break-words leading-relaxed whitespace-pre-wrap">${safeText}</p>
+            </div>
+          </div>
+        `;
+      }
+
+      listEl.appendChild(wrapper);
+      scrollToBottom();
+    }
+
+    // 채널 전환
+    function switchChannel(channelKey) {
+      if (!channelMeta[channelKey]) return;
+      currentChannel = channelKey;
+
+      // 사이드바 활성 상태 업데이트
+      document.querySelectorAll('.channel-btn').forEach((btn) => {
+        if (btn.dataset.channel === channelKey) {
+          btn.className =
+            'channel-btn w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-discord-active text-white font-medium text-sm transition';
+        } else {
+          btn.className =
+            'channel-btn w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-discord-muted hover:bg-discord-hover hover:text-discord-text font-medium text-sm transition';
+        }
+      });
+
+      // 헤더 및 입력창 플레이스홀더 갱신
+      const meta = channelMeta[channelKey];
+      document.getElementById('current-channel-title').textContent = meta.name;
+      document.getElementById('current-channel-desc').textContent = meta.desc;
+      document.getElementById('welcome-channel-name').textContent = meta.name;
+      document.getElementById('message-input').placeholder = `#${meta.name}에 메시지 보내기 (Enter로 전송)`;
+
+      // 메시지 목록 다시 그리기
+      const listEl = document.getElementById('message-list');
+      listEl.innerHTML = '';
+      channelMessages[channelKey].forEach((msg) => appendMessageToDOM(msg));
+
+      // 모바일 환경이면 사이드바 닫기
+      if (window.innerWidth < 768) {
+        closeMobileSidebar();
+      }
+    }
+
+    // 현재 채널 메시지 비우기
+    function clearCurrentChat() {
+      channelMessages[currentChannel] = [];
+      document.getElementById('message-list').innerHTML = '';
+      showToast('현재 채널의 대화 내역을 비웠습니다.', 'info');
+    }
+
+    // 연결된 피어 목록 UI 갱신
+    function renderConnectedPeers() {
+      const listEl = document.getElementById('connected-peers-list');
+      const quickBar = document.getElementById('quick-peer-avatars');
+      const countEl = document.getElementById('connected-count');
+
+      countEl.textContent = connections.size;
+      listEl.innerHTML = '';
+      quickBar.innerHTML = '';
+
+      if (connections.size === 0) {
+        listEl.innerHTML = `
+          <li class="px-2.5 py-3 text-xs text-discord-muted bg-discord-darkest/40 rounded-lg text-center leading-relaxed">
+            아직 연결된 상대방이 없습니다.<br/>위 입력창에 상대방의 ID를 입력해 연결하세요!
+          </li>
+        `;
+        return;
+      }
+
+      connections.forEach((info, peerId) => {
+        const initial = escapeHTML(info.nickname.charAt(0));
+        const safeName = escapeHTML(info.nickname);
+
+        // 1) 사이드바 참여자 목록 아이템
+        const li = document.createElement('li');
+        li.className =
+          'flex items-center justify-between px-2 py-1.5 rounded-md hover:bg-discord-hover group transition';
+        li.innerHTML = `
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="relative shrink-0">
+              <div class="w-8 h-8 rounded-full flex items-center justify-center text-white font-bold text-xs" style="background-color: ${info.color}">
+                ${initial}
+              </div>
+              <span class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-discord-green border-2 border-discord-darker"></span>
+            </div>
+            <div class="min-w-0">
+              <p class="text-sm font-medium text-discord-text truncate">${safeName}</p>
+              <p class="text-[10px] font-mono text-discord-muted truncate">${escapeHTML(peerId)}</p>
+            </div>
+          </div>
+          <button onclick="disconnectPeer('${escapeHTML(peerId)}')" class="opacity-100 md:opacity-0 group-hover:opacity-100 text-discord-muted hover:text-discord-red p-1.5 rounded transition" title="연결 끊기">
+            <i class="fa-solid fa-plug-circle-xmark text-xs"></i>
+          </button>
+        `;
+        listEl.appendChild(li);
+
+        // 2) 좌측 서버 아이콘 바 빠른 아바타
+        const avatarBtn = document.createElement('div');
+        avatarBtn.className =
+          'w-11 h-11 rounded-full flex items-center justify-center text-white font-bold text-sm shadow-xs cursor-default transition-transform hover:scale-105 shrink-0';
+        avatarBtn.style.backgroundColor = info.color;
+        avatarBtn.title = `${info.nickname} (${peerId}) - 연결됨`;
+        avatarBtn.textContent = initial;
+        quickBar.appendChild(avatarBtn);
+      });
+    }
+
+    // 상단 헤더 연결 상태 뱃지 업데이트
+    function updateHeaderStatus() {
+      const dot = document.getElementById('header-status-dot');
+      const text = document.getElementById('header-status-text');
+
+      if (connections.size > 0) {
+        dot.className = 'w-2 h-2 rounded-full bg-discord-green animate-pulse';
+        text.className = 'text-discord-green font-semibold';
+        text.textContent = `P2P 연결됨 (${connections.size}명)`;
+      } else if (myPeerId) {
+        dot.className = 'w-2 h-2 rounded-full bg-discord-blurple';
+        text.className = 'text-discord-text';
+        text.textContent = '연결 대기 중';
+      } else {
+        dot.className = 'w-2 h-2 rounded-full bg-discord-yellow';
+        text.className = 'text-discord-muted';
+        text.textContent = '초기화 중';
+      }
+    }
+
+    // ==========================================
+    // 5. 유틸리티 및 사용자 인터랙션
+    // ==========================================
+
+    // 내 ID 클립보드 복사 (iFrame 호환 execCommand 사용)
+    function copyMyId() {
+      const input = document.getElementById('my-peer-id');
+      if (!myPeerId) {
+        showToast('아직 연결 ID가 발급되지 않았습니다.', 'warning');
+        return;
+      }
+      input.select();
+      input.setSelectionRange(0, 99999);
+      try {
+        document.execCommand('copy');
+        showToast('내 고유 연결 ID가 클립보드에 복사되었습니다!', 'success');
+      } catch (err) {
+        showToast('복사에 실패했습니다. 직접 드래그하여 복사해주세요.', 'error');
+      }
+      window.getSelection().removeAllRanges();
+    }
+
+    // 내 닉네임 변경 및 연결된 피어들에게 전파
+    function updateNickname() {
+      const input = document.getElementById('my-nickname');
+      const newName = input.value.trim();
+      if (!newName) {
+        input.value = myNickname;
+        return;
+      }
+      myNickname = newName;
+      document.getElementById('my-avatar').textContent = myNickname.charAt(0);
+
+      // 연결된 모든 피어에게 새 닉네임 알림
+      connections.forEach((info) => {
+        if (info.conn && info.conn.open) {
+          info.conn.send({
+            type: 'profile',
+            nickname: myNickname,
+            color: myAvatarColor
+          });
+        }
+      });
+
+      showToast(`닉네임이 '${myNickname}'(으)로 변경되었습니다.`, 'success');
+    }
+
+    // 빠른 이모지 삽입
+    function insertQuickEmoji() {
+      const emojis = ['👍', '😂', '🎉', '🔥', '❤️', '👋', '✨', '😎', '🙏', '🚀'];
+      const picked = emojis[Math.floor(Math.random() * emojis.length)];
+      const input = document.getElementById('message-input');
+      input.value += picked;
+      input.focus();
+    }
+
+    // 연결 입력창 포커스 (모바일에선 사이드바 열기)
+    function focusConnectInput() {
+      if (window.innerWidth < 768) {
+        openMobileSidebar();
+      }
+      setTimeout(() => {
+        document.getElementById('remote-peer-id').focus();
+      }, 150);
+    }
+
+    // 모바일 사이드바 토글
+    function toggleMobileSidebar() {
+      const sidebar = document.getElementById('sidebar-panel');
+      const backdrop = document.getElementById('mobile-backdrop');
+      const isClosed = sidebar.classList.contains('-translate-x-full');
+
+      if (isClosed) {
+        openMobileSidebar();
+      } else {
+        closeMobileSidebar();
+      }
+    }
+
+    function openMobileSidebar() {
+      document.getElementById('sidebar-panel').classList.remove('-translate-x-full');
+      document.getElementById('mobile-backdrop').classList.remove('hidden');
+    }
+
+    function closeMobileSidebar() {
+      document.getElementById('sidebar-panel').classList.add('-translate-x-full');
+      document.getElementById('mobile-backdrop').classList.add('hidden');
+    }
+
+    // 토스트 알림 UI (alert 대체)
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toast-container');
+      const toast = document.createElement('div');
+
+      const styles = {
+        success: 'bg-discord-green text-white',
+        error: 'bg-discord-red text-white',
+        warning: 'bg-discord-yellow text-discord-darkest font-semibold',
+        info: 'bg-discord-darkest text-white border border-white/10'
+      };
+
+      const icons = {
+        success: 'fa-circle-check',
+        error: 'fa-circle-exclamation',
+        warning: 'fa-triangle-exclamation',
+        info: 'fa-circle-info'
+      };
+
+      toast.className = `${styles[type] || styles.info} px-4 py-2.5 rounded-lg shadow-xl text-xs flex items-center gap-2 msg-animate max-w-xs pointer-events-auto`;
+      toast.innerHTML = `
+        <i class="fa-solid ${icons[type] || icons.info} text-sm shrink-0"></i>
+        <span class="leading-snug">${escapeHTML(message)}</span>
+      `;
+
+      container.appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transition = 'opacity 0.25s ease';
+        setTimeout(() => toast.remove(), 250);
+      }, 3200);
+    }
+
+    // 채팅창 최하단 스크롤
+    function scrollToBottom() {
+      const chatBox = document.getElementById('chat-messages');
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
+
+    // 시간 포맷 (오전/오후 HH:MM)
+    function formatTime(date) {
+      return date.toLocaleTimeString('ko-KR', {
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+    }
+
+    // XSS 방지 이스케이프
+    function escapeHTML(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+
+    // URL 자동 하이퍼링크 변환
+    function linkifyText(escapedText) {
+      const urlRegex = /(https?:\/\/[^\s]+)/g;
+      return escapedText.replace(
+        urlRegex,
+        '<a href="$1" target="_blank" rel="noopener noreferrer" class="text-[#00a8fc] hover:underline">$1</a>'
+      );
+    }
+  </script>
+</body>
+</html>
